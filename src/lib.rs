@@ -2,10 +2,10 @@
 //! friendly follower), in one menu.
 //!
 //! * **Loot Command** (was Partner Loot Command): the partner scans, runs to and bags nearby cash
-//!   pickups, smashed jewelry cases and store valuables, then regroups. `Alt+L` to loot, regroup is
+//!   pickups, smashed jewelry cases and store valuables, then regroups. `7` to loot, regroup is
 //!   unbound by default.
 //! * **Slap & Relationship** (was Partner Slap): a playful slap or pat with reactions that depend on
-//!   a saved 0-100 relationship score and recent tension. `Alt+G`.
+//!   a saved 0-100 relationship score and recent tension. `8`.
 //!
 //! Both use one partner search (`partner`). Each part has its own on/off switch in the menu.
 //! Hotkeys are rebindable in the launcher's Key Bindings tab (`mods\viper_partner_loot.toml`).
@@ -15,6 +15,7 @@
 
 extern crate alloc;
 
+mod hotkeys;
 mod loot;
 mod migrate;
 mod partner;
@@ -46,6 +47,8 @@ const STORE_LOOT_ENABLED: &str = "partner_loot.enabled";
 const STORE_SLAP_ENABLED: &str = "partner_slap.enabled";
 
 pub struct State {
+    /// The loot and slap keys as the player reads them (their bindings, else the defaults).
+    keys: (String, String),
     loot_enabled: bool,
     slap_enabled: bool,
     loot: LootState,
@@ -57,6 +60,7 @@ pub struct State {
 impl State {
     fn new() -> Self {
         Self {
+            keys: (String::from(migrate::DEFAULT_KEY_PARTNER_LOOT), String::from(migrate::DEFAULT_KEY_SLAP_PARTNER)),
             loot_enabled: true,
             slap_enabled: true,
             loot: LootState::new(),
@@ -156,10 +160,10 @@ impl PartnerMenu {
                 .description("Who both features use: your story partner (Jason or Lucia); the loot command also takes a friendly follower."),
             Row::submenu("Loot Command")
                 .detail(loot)
-                .description("Send your partner to bag nearby cash, jewelry and store valuables (Alt+L)."),
+                .description(format!("Send your partner to bag nearby cash, jewelry and store valuables ({}).", st.keys.0)),
             Row::submenu("Slap & Relationship")
                 .detail(slap)
-                .description("Playful slap or pat with relationship-aware reactions (Alt+G)."),
+                .description(format!("Playful slap or pat with relationship-aware reactions ({}).", st.keys.1)),
         ]
     }
 
@@ -170,7 +174,7 @@ impl PartnerMenu {
             Row::toggle("Enable Loot Command", st.loot_enabled)
                 .description("Turn the loot command, its hotkeys and Auto-Loot on or off."),
             Row::action("Order Partner: Loot Area")
-                .detail("Alt+L")
+                .detail(st.keys.0.clone())
                 .description("Send your partner to run to and bag nearby cash pickups, jewelry cases and valuables."),
             Row::action("Order Partner: Regroup / Stop")
                 .description("Cancel looting and have your partner follow you again (hotkey unbound by default)."),
@@ -206,7 +210,7 @@ impl PartnerMenu {
         vec![
             Row::toggle("Enable Slap & Relationship", st.slap_enabled)
                 .description("Turn the slap, its hotkey and the relationship tension watcher on or off."),
-            Row::action("Slap Partner Now").detail(partner).description("Playfully slap your partner (or press Alt+G)."),
+            Row::action("Slap Partner Now").detail(partner).description(format!("Playfully slap your partner (or press {}).", st.keys.1)),
             Row::submenu("Relationship Level")
                 .detail(format!("{}/100 ({})", s.relationship.level, s.relationship.status_label(now)))
                 .description("See or adjust Jason & Lucia's relationship score."),
@@ -380,14 +384,23 @@ impl MenuHandler for PartnerMenu {
 fn register(m: &mut Mod) {
     m.author("VIper Community");
     m.description(
-        "Partner Interactions: order your partner to loot nearby cash and valuables (Alt+L), and playfully slap or pat them with relationship-aware reactions (Alt+G).",
+        "Partner Interactions: order your partner to loot nearby cash and valuables, and playfully slap or pat them with relationship-aware reactions.",
     );
     let state = Rc::new(RefCell::new(State::new()));
 
     m.mod_menu(PartnerMenu { state: Rc::clone(&state), last_refresh_ms: 0 });
 
+    // The one-time move off the old Alt+L / Alt+G defaults runs before the keys are bound, so a
+    // moved key works from this start on.
+    let keys = hotkeys::load_and_migrate();
+    {
+        let label = |a: &str, d: &str| hotkeys::key_label(hotkeys::key_now(m, keys.as_ref(), a), d);
+        state.borrow_mut().keys =
+            (label("partner_loot", migrate::DEFAULT_KEY_PARTNER_LOOT), label("slap_partner", migrate::DEFAULT_KEY_SLAP_PARTNER));
+    }
+
     let s = Rc::clone(&state);
-    m.action("partner_loot", Chord::new(Key::L).alt(), move |g| {
+    hotkeys::action_now(m, keys.as_ref(), "partner_loot", Chord::new(Key::D7), move |g| {
         let mut st = s.borrow_mut();
         if !st.loot_enabled {
             off_toast(g, "Loot Command");
@@ -407,7 +420,7 @@ fn register(m: &mut Mod) {
     });
 
     let s = Rc::clone(&state);
-    m.action("slap_partner", Chord::new(Key::G).alt(), move |g| {
+    hotkeys::action_now(m, keys.as_ref(), "slap_partner", Chord::new(Key::D8), move |g| {
         let enabled = s.borrow().slap_enabled;
         if !enabled {
             off_toast(g, "Slap & Relationship");

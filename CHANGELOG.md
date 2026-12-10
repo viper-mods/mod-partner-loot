@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.2.1
+
+- Built on VIper framework 9d713180: menu text that is too long now shrinks, then ends in "…".
+- New default keys, plain digit-row keys: Loot Command **7** (was Alt+L), Slap Partner **8** (was
+  Alt+G). Keyboard and Mouse Settings uses Alt to switch shoulders, so the old chords also did
+  that. Keys still on the old defaults (which earlier versions and the old Partner Slap mod wrote
+  into their settings files) move once, in the same game; keys you set yourself stay. The menu
+  shows the keys you actually have.
+
 ## v0.2.0
 
 - Now **Partner Interactions**: Partner Loot Command and Partner Slap in one mod, with one menu

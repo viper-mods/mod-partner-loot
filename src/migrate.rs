@@ -20,19 +20,21 @@ pub const OLD_SLAP_KEYS: [&str; 4] = ["relationship", "mutual_mode", "slap_back"
 /// Set once the old Partner Slap store was copied.
 pub const MIGRATED_SLAP: &str = "migrated.partner_slap";
 
-pub const DEFAULT_KEY_PARTNER_LOOT: &str = "Alt+L";
+/// Plain digit-row keys (see `hotkeys`); Alt+L / Alt+G before 0.2.1.
+pub const DEFAULT_KEY_PARTNER_LOOT: &str = "7";
 pub const DEFAULT_KEY_PARTNER_REGROUP: &str = "None";
-pub const DEFAULT_KEY_SLAP_PARTNER: &str = "Alt+G";
+pub const DEFAULT_KEY_SLAP_PARTNER: &str = "8";
 
 /// Adds missing `[keys]` entries to this mod's TOML text. `old_slap` is the old Partner Slap TOML,
-/// whose `slap_partner` binding wins over the default. Never overwrites a binding. Returns the new
+/// whose `slap_partner` binding wins over the default unless it is the old Alt+G default. Never
+/// overwrites a binding. Returns the new
 /// text, or `None` if nothing was missing.
 pub fn seed_keys(existing: &str, old_slap: &str) -> Option<String> {
     let (mut cfg, _) = Config::parse(existing);
     let (old, _) = Config::parse(old_slap);
     let slap = old
         .get("keys.slap_partner")
-        .filter(|v| !v.trim().is_empty())
+        .filter(|v| !v.trim().is_empty() && !crate::hotkeys::is_old_default("slap_partner", v))
         .unwrap_or(DEFAULT_KEY_SLAP_PARTNER);
     let mut changed = false;
     for (k, v) in [
@@ -186,9 +188,9 @@ mod tests {
         let seeded = seed_keys("[keys]\nmenu = \"F8\"\n", "").expect("missing keys");
         let (cfg, _) = Config::parse(&seeded);
         assert_eq!(cfg.get("keys.menu"), Some("F8"));
-        assert_eq!(cfg.get("keys.partner_loot"), Some("Alt+L"));
+        assert_eq!(cfg.get("keys.partner_loot"), Some("7"));
         assert_eq!(cfg.get("keys.partner_regroup"), Some("None"));
-        assert_eq!(cfg.get("keys.slap_partner"), Some("Alt+G"));
+        assert_eq!(cfg.get("keys.slap_partner"), Some("8"));
         assert!(seed_keys(&seeded, "").is_none());
 
         let custom = "[keys]\nmenu = \"F9\"\npartner_loot = \"Ctrl+L\"\n";
@@ -208,6 +210,9 @@ mod tests {
         let mine = "[keys]\nslap_partner = \"Alt+H\"\n";
         let (cfg2, _) = Config::parse(&seed_keys(mine, old).expect("missing keys"));
         assert_eq!(cfg2.get("keys.slap_partner"), Some("Alt+H"));
+        // Partner Slap's own default is not carried over: the new default applies.
+        let (cfg3, _) = Config::parse(&seed_keys("", "[keys]\nslap_partner = \"Alt+G\"\n").expect("missing keys"));
+        assert_eq!(cfg3.get("keys.slap_partner"), Some("8"));
     }
 
     #[test]

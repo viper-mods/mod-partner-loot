@@ -2,10 +2,10 @@
 
 Things to do with your partner (Lucia, Jason or a friendly follower), in one menu:
 
-- **Loot Command** (`Alt+L`): your partner scans, runs to and bags nearby cash pickups, smashed
+- **Loot Command** (`7`): your partner scans, runs to and bags nearby cash pickups, smashed
   jewelry cases and store valuables, then regroups. Optional Auto-Loot when you rob a store,
   scan radius, jog or sprint, and a Regroup / Stop order (unbound by default).
-- **Slap & Relationship** (`Alt+G`): a playful slap or pat. Your partner laughs it off on good terms
+- **Slap & Relationship** (`8`): a playful slap or pat. Your partner laughs it off on good terms
   and is annoyed (and may slap back) on bad terms. The 0-100 relationship score is saved, and drops
   when you aim at, fire near or hurt your partner.
 
