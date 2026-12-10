@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.2.4
+
+- Menu works with a controller (hold L3+R3 to open; VIper framework aa18256e).
+
 ## v0.2.3
 
 - **Fix: the loot command no longer crashes the game (error 0x80000003) inside stores and
