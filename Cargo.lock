@@ -23,7 +23,7 @@ source = "git+https://github.com/viper-community/viper?rev=e6ac0ebb77d3ea28f64c2
 
 [[package]]
 name = "viper-partner-loot"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "viper",
  "viper-rt",

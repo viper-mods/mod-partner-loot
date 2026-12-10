@@ -1,7 +1,7 @@
 # What the VIper marketplace needs to know about this mod. The version is the one in Cargo.toml.
 id = "partner-loot"
 dll = "viper_partner_loot.dll"
-name = "Partner Loot Command"
-description = "Command your partner (Lucia, Jason, or companion) to autonomously gather nearby cash, pickups, smashed jewelry cases, and interior loot (Alt+L or mod menu). Includes Auto-Loot When Robbing, configurable search radius, and instant Regroup/Stop."
+name = "Partner Interactions"
+description = "Things to do with your partner (Lucia, Jason or a friendly follower), in one menu: order them to loot nearby cash, jewelry and store valuables (Alt+L), and playfully slap or pat them with reactions that depend on your relationship (Alt+G). Each part can be turned off on its own."
 license = "GPL-3.0-or-later"
 abi = 2

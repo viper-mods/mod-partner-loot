@@ -1,7 +1,16 @@
-# Partner Loot Command
+# Partner Interactions
 
-Order your partner (Lucia, Jason, or a friendly follower) to scan, run to and bag nearby cash
-pickups, smashed jewelry cases and store valuables.
+Things to do with your partner (Lucia, Jason or a friendly follower), in one menu:
+
+- **Loot Command** (`Alt+L`): your partner scans, runs to and bags nearby cash pickups, smashed
+  jewelry cases and store valuables, then regroups. Optional Auto-Loot when you rob a store,
+  scan radius, jog or sprint, and a Regroup / Stop order (unbound by default).
+- **Slap & Relationship** (`Alt+G`): a playful slap or pat. Your partner laughs it off on good terms
+  and is annoyed (and may slap back) on bad terms. The 0-100 relationship score is saved, and drops
+  when you aim at, fire near or hurt your partner.
+
+Each part can be turned off in the menu. Hotkeys can be changed in the launcher's Key Bindings tab.
+This mod replaces the separate Partner Loot Command and Partner Slap mods and keeps their settings.
 
 A [VIper](https://github.com/viper-community/viper) mod for GTA VI. Install it from the mod store
 in the VIper launcher.

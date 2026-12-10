@@ -1,7 +1,7 @@
 [package]
 name = "viper-partner-loot"
-description = "Order your partner (Lucia, Jason, or nearest friendly follower) to autonomously scan, sprint to, and bag nearby cash pickups, smashed jewelry cases, and store valuables."
-version = "0.1.0"
+description = "Partner Interactions: order your partner to loot nearby cash and valuables, and playfully slap or pat them with relationship-aware reactions."
+version = "0.2.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 publish = false
