@@ -2,7 +2,8 @@
 //! store valuables, then regroups.
 //!
 //! Mechanisms (GTA VI 1.0.2.1): `Game::nearby_objects` + `Object::is_pickup` (`PICKUP_COMPONENT`),
-//! `Entity::interior` and `Entity::health` for smashed or intact display cases and registers;
+//! the player's `Entity::interior` and the objects' `Entity::health` for smashed or intact display
+//! cases and registers;
 //! `Ped::go_to` / `follow` / `face` / `turn_to` / `clear_tasks` and `TASK_CROUCH`
 //! (`0x6794_53DC_5EB4_A040`) for the partner; `viper_rt::engine::delete_object` for bagged pickups
 //! and `Ped::give_cash` for the payout.
@@ -38,6 +39,11 @@ const AUTO_LOOT_COOLDOWN_MS: u64 = 15_000;
 const MAX_LOOTED_HISTORY: usize = 512;
 const MAX_STORE_PROPS_PER_SWEEP: usize = 10;
 const MAX_VERTICAL_DELTA_M: f32 = 2.2;
+/// Indoors, props count only this close to the player (horizontally): a store's own counters and
+/// cases, not the next building's.
+const INDOOR_PROP_RANGE_M: f32 = 15.0;
+/// Objects looked at per scan, nearest first.
+const MAX_SCAN_OBJECTS: usize = 256;
 
 // Store keys (unchanged from Partner Loot Command 0.1.0).
 const STORE_AUTO_LOOT: &str = "partner_loot.auto_loot";
@@ -82,13 +88,17 @@ impl LootTier {
 }
 
 /// What the scan needs to know about one object, without engine pointers (host-testable).
+///
+/// There is no interior per object: asking the game for an object's interior gives the object a
+/// script handle, and handles are never freed. A store holds hundreds of props, the game's
+/// script handle pool ran out and the game stopped on its assert (0x80000003). Indoors, a prop
+/// counts when it is on the player's floor and within [`INDOOR_PROP_RANGE_M`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct CandidateInput {
     key: EntityKey,
     model_hash: u64,
     pos: Vec3,
     is_pickup: bool,
-    interior: Option<u32>,
     health: f32,
     max_health: f32,
 }
@@ -199,9 +209,12 @@ fn classify_loot_candidate(
         LootTier::Pickup
     } else {
         // Outdoors: real pickups only, never street props.
-        let p_int = player_interior?;
-        // Inside: only destructible props in the same interior and on the same floor.
-        if cand.interior != Some(p_int) || (cand.pos.z - player_pos.z).abs() > MAX_VERTICAL_DELTA_M {
+        player_interior?;
+        // Inside: only destructible props near the player and on the same floor.
+        let (dx, dy) = (cand.pos.x - player_pos.x, cand.pos.y - player_pos.y);
+        if dx * dx + dy * dy > INDOOR_PROP_RANGE_M * INDOOR_PROP_RANGE_M
+            || (cand.pos.z - player_pos.z).abs() > MAX_VERTICAL_DELTA_M
+        {
             return None;
         }
         if cand.max_health > 0.0 && cand.health < cand.max_health {
@@ -445,18 +458,20 @@ fn scan_loot_targets(g: &Game<'_>, partner_pos: Vec3, scan_radius: f32, looted: 
     let player_interior = me.interior().ok().flatten();
     let Ok(objects) = g.nearby_objects(scan_radius) else { return Vec::new() };
 
-    let mut candidates = Vec::with_capacity(objects.len().min(64));
-    for obj in objects {
+    // Engine reads only: nothing here may give an object a script handle (see `CandidateInput`).
+    let mut candidates = Vec::with_capacity(objects.len().min(MAX_SCAN_OBJECTS));
+    for obj in objects.into_iter().take(MAX_SCAN_OBJECTS) {
+        if !obj.is_alive() {
+            continue;
+        }
         let Ok(pos) = obj.position() else { continue };
         let is_pickup = obj.is_pickup().unwrap_or(false);
         let (health, max_health) = obj.health().unwrap_or((0.0, 0.0));
-        let interior = if !is_pickup && player_interior.is_some() { obj.interior().ok().flatten() } else { None };
         candidates.push(CandidateInput {
             key: (obj.address(), obj.slot()),
             model_hash: obj.model().map(|m| m.hash()).unwrap_or(0),
             pos,
             is_pickup,
-            interior,
             health,
             max_health,
         });
@@ -469,6 +484,24 @@ fn find_live_object<'g>(g: &'g Game<'g>, key: EntityKey) -> Option<Object<'g>> {
     g.objects().into_iter().find(|o| o.address() == key.0 && o.slot() == key.1 && o.is_alive())
 }
 
+/// Why the partner can't be sent right now, if so: tasks given to a ped in a vehicle, during a
+/// cutscene or while the player is down are refused or fight the game's own.
+fn cannot_loot(g: &Game<'_>, partner: &Ped<'_>) -> Option<&'static str> {
+    if g.cutscene_active() {
+        return Some("a cutscene is playing");
+    }
+    if !g.player().map(|me| me.is_alive()).unwrap_or(false) {
+        return Some("you are down");
+    }
+    if !partner::is_alive(partner) {
+        return Some("they are down");
+    }
+    if partner.vehicle().map(|v| v.is_some()).unwrap_or(true) {
+        return Some("they are in a vehicle");
+    }
+    None
+}
+
 /// Sends the partner to loot the area.
 pub fn order_loot(g: &Game<'_>, st: &mut LootState, silent_if_empty: bool) -> Result<()> {
     let Some((partner, info)) = discover(g) else {
@@ -478,7 +511,13 @@ pub fn order_loot(g: &Game<'_>, st: &mut LootState, silent_if_empty: bool) -> Re
         }
         return Ok(());
     };
-    let partner_pos = partner.position()?;
+    if let Some(why) = cannot_loot(g, &partner) {
+        if !silent_if_empty {
+            let _ = g.notify(&format!("{} can't loot right now: {why}", info.role.name()));
+        }
+        return Ok(());
+    }
+    let Ok(partner_pos) = partner.position() else { return Ok(()) };
     st.active_partner = Some(info);
 
     let queue = scan_loot_targets(g, partner_pos, st.radius(), &st.looted_keys);
@@ -553,9 +592,8 @@ fn advance_to_next_target(g: &Game<'_>, st: &mut LootState, partner: &Ped<'_>, i
 /// Face the target, crouch, grab (about 1.2 s).
 fn begin_grab_sequence(g: &Game<'_>, st: &mut LootState, partner: &Ped<'_>, target: LootTarget) {
     let _ = partner.clear_tasks();
-    if let Some(obj) = find_live_object(g, target.key) {
-        let _ = partner.face(&obj.entity(), Some(450));
-    } else if let Ok(p_pos) = partner.position() {
+    // A heading, not the object: facing an entity would give it a script handle.
+    if let Ok(p_pos) = partner.position() {
         let _ = partner.turn_to(heading_toward(p_pos, target.pos), Some(450));
     }
     let cash_before = g.player().ok().and_then(|me| me.cash().ok()).unwrap_or(0);
@@ -616,6 +654,7 @@ pub fn tick(g: &Game<'_>, st: &mut LootState, found: Option<&Partner<'_>>) {
             }
             Some((ped, info))
         });
+        let existing = existing.filter(|(ped, _)| ped.vehicle().map(|v| v.is_none()).unwrap_or(false));
         if existing.is_none() {
             st.phase = Phase::Idle;
             st.remaining_targets = 0;
@@ -705,13 +744,12 @@ mod tests {
     use super::*;
 
     #[allow(clippy::too_many_arguments)]
-    fn cand(addr: usize, slot: u32, x: f32, y: f32, z: f32, is_pickup: bool, interior: Option<u32>, health: f32, max_health: f32) -> CandidateInput {
+    fn cand(addr: usize, slot: u32, x: f32, y: f32, z: f32, is_pickup: bool, health: f32, max_health: f32) -> CandidateInput {
         CandidateInput {
             key: (addr, slot),
             model_hash: (addr as u64) ^ 0xDEAD_BEEF,
             pos: Vec3::new(x, y, z),
             is_pickup,
-            interior,
             health,
             max_health,
         }
@@ -724,14 +762,14 @@ mod tests {
         let interior = Some(42);
         let looted = BTreeSet::new();
         let candidates = [
-            cand(0x100, 1, 16.0, 0.0, 10.0, true, interior, 0.0, 0.0),
-            cand(0x101, 2, 5.0, 0.0, 10.0, true, interior, 0.0, 0.0),
-            cand(0x200, 3, 3.0, 0.0, 10.0, false, interior, 25.0, 100.0),
-            cand(0x300, 4, 2.5, 0.0, 10.0, false, interior, 100.0, 100.0),
-            cand(0x400, 5, 2.0, 0.0, 10.0, false, interior, 0.0, 0.0), // static prop
-            cand(0x500, 6, 2.0, 0.0, 13.5, false, interior, 50.0, 100.0), // other floor
-            cand(0x600, 7, 2.0, 0.0, 10.0, false, Some(99), 50.0, 100.0), // other interior
-            cand(0x700, 8, 40.0, 0.0, 10.0, true, interior, 0.0, 0.0), // out of range
+            cand(0x100, 1, 16.0, 0.0, 10.0, true, 0.0, 0.0),
+            cand(0x101, 2, 5.0, 0.0, 10.0, true, 0.0, 0.0),
+            cand(0x200, 3, 3.0, 0.0, 10.0, false, 25.0, 100.0),
+            cand(0x300, 4, 2.5, 0.0, 10.0, false, 100.0, 100.0),
+            cand(0x400, 5, 2.0, 0.0, 10.0, false, 0.0, 0.0), // static prop
+            cand(0x500, 6, 2.0, 0.0, 13.5, false, 50.0, 100.0), // other floor
+            cand(0x600, 7, 20.0, 0.0, 10.0, false, 50.0, 100.0), // prop beyond the store
+            cand(0x700, 8, 40.0, 0.0, 10.0, true, 0.0, 0.0), // out of range
         ];
         let q = build_loot_queue(&candidates, player, partner, interior, 35.0, &looted);
         let keys: Vec<EntityKey> = q.iter().map(|t| t.key).collect();
@@ -744,8 +782,8 @@ mod tests {
     fn outdoors_only_targets_real_pickups() {
         let player = Vec3::new(0.0, 0.0, 10.0);
         let candidates = [
-            cand(0x100, 1, 5.0, 0.0, 10.0, true, None, 0.0, 0.0),
-            cand(0x200, 2, 3.0, 0.0, 10.0, false, None, 10.0, 100.0),
+            cand(0x100, 1, 5.0, 0.0, 10.0, true, 0.0, 0.0),
+            cand(0x200, 2, 3.0, 0.0, 10.0, false, 10.0, 100.0),
         ];
         let q = build_loot_queue(&candidates, player, player, None, 35.0, &BTreeSet::new());
         assert_eq!(q.len(), 1);

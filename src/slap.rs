@@ -2,22 +2,22 @@
 //! a saved 0-100 relationship score and on recent tension (aiming at, firing near or hurting the
 //! partner).
 //!
-//! The animation poses the bones directly (`crSkeleton`) and drives the partner's face through
-//! `FacialController`. It never hurts the partner and keeps them friendly.
+//! The slap and the reactions are the game's own animation clips (`anim`): the player swings
+//! (a light open-hand slap), the partner flinches and smiles, then nods; on bad terms the partner
+//! shakes their head or slaps back. Earlier versions posed the bones directly, which the game's
+//! animation update overwrote every frame, so nothing showed. It never hurts the partner and keeps
+//! them friendly.
 
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
-use alloc::vec::Vec;
 use core::cell::RefCell;
 
 use viper::audio;
 use viper::controls;
-use viper::facial::{quat_from_euler, quat_mul, quat_normalize, FacialController, FacialPreset, SkeletonBufferView};
-use viper::glb::bones as skel_bones;
-use viper::native_mesh;
 use viper::{DeathState, Flow, Game, Ped, Relationship, RelationshipGroup, Result, ScriptHandle, TaskId, TaskKind, Vec3};
 
+use crate::anim::{self, Clip};
 use crate::partner::{self, Partner, Role, Search};
 use crate::State;
 
@@ -204,110 +204,120 @@ fn is_player_facing_pos(player_pos: Vec3, player_heading_rad: f32, target_pos: V
 
 // --- Animation --------------------------------------------------------------------------------------
 
-/// Fractional part of a non-negative `f32` (no `fmodf` in `no_std`).
-fn frac01(x: f32) -> f32 {
-    let c = if x < 0.0 { 0.0 } else { x };
-    c - (c as i32 as f32)
+/// Turning to face each other before the swing.
+const TURN_MS: u64 = 300;
+/// The longest the clips may take to load before the slap is called off.
+const LOAD_TIMEOUT_MS: u64 = 2_000;
+/// From the swing: the hand lands, the partner reacts.
+const CONTACT_MS: u64 = 350;
+/// From the swing: the partner's follow-up (nod, or the slap-back's landing on the player).
+const FOLLOW_UP_MS: u64 = 1_100;
+/// From the swing: the sequence is over.
+const END_MS: u64 = 2_600;
+
+fn is_female(role: Option<Role>) -> bool {
+    role == Some(Role::Lucia)
 }
 
-/// Smooth `0 -> 1 -> 0` over `[0, 1]`.
-fn smooth_pulse(t: f32) -> f32 {
-    let c = t.clamp(0.0, 1.0);
-    let s = 4.0 * c * (1.0 - c);
-    s * s * (3.0 - 2.0 * s)
+fn swing_for(role: Option<Role>) -> Clip {
+    if is_female(role) { anim::SWING_FEMALE } else { anim::SWING_MALE }
 }
 
-/// Adds a local Euler rotation (radians) to one bone; returns its index.
-fn add_bone_euler(view: &mut SkeletonBufferView, skel: usize, bone_id: u32, pitch: f32, yaw: f32, roll: f32) -> Option<usize> {
-    let idx = native_mesh::skeleton_bone_index(skel, bone_id)?;
-    if idx < 0 {
-        return None;
-    }
-    let bone_idx = idx as usize;
-    let slot = view.bone_to_slot(bone_idx)?;
-    let mut local = view.read_local(slot)?;
-    local.rot = quat_normalize(quat_mul(local.rot, quat_from_euler(pitch, yaw, roll)));
-    view.write_local(slot, local).then_some(bone_idx)
-}
-
-/// Poses bones on `ped` and propagates them. `rots`: `(bone, pitch, yaw, roll)`.
-fn pose(ped: &Ped<'_>, rots: &[(u32, f32, f32, f32)]) {
-    let skel = native_mesh::ped_skeleton(ped);
-    if skel == 0 {
-        return;
-    }
-    // SAFETY: `skel` is the live skeleton of `ped`.
-    let Some(mut view) = (unsafe { SkeletonBufferView::from_skeleton(skel) }) else { return };
-    let dirty: Vec<usize> = rots
-        .iter()
-        .filter_map(|&(bone, p, y, r)| add_bone_euler(&mut view, skel, bone, p, y, r))
-        .collect();
-    if !dirty.is_empty() {
-        view.propagate_bones(&dirty);
+/// The partner's face for the outcome (Jason and Lucia have their own facial clips).
+fn face_for(partner: Role, good_terms: bool) -> Option<Clip> {
+    // Neither has an annoyed facial clip; on bad terms the headshake or slap-back says it.
+    match (partner, good_terms) {
+        (Role::Lucia, true) => Some(anim::FACE_LUCIA_FLIRTY),
+        (Role::Jason, true) => Some(anim::FACE_JASON_FLIRTY),
+        _ => None,
     }
 }
 
-/// The player's right-arm slap or pat at phase `t` in `0..=1`.
-fn pose_slap_swing(ped: &Ped<'_>, t: f32) {
-    let env = smooth_pulse(t);
-    if env < 0.01 {
-        return;
-    }
-    // Wind-up (t < 0.35), forward pat, recovery.
-    let swing = if t < 0.35 { -0.35 * smooth_pulse(t / 0.35) } else { smooth_pulse((t - 0.35) / 0.65) };
-    pose(
-        ped,
-        &[
-            (skel_bones::SKEL_SPINE2, 0.0, 0.12 * swing, 0.0),
-            (skel_bones::SKEL_SPINE3, 0.06 * env, 0.16 * swing, 0.0),
-            (skel_bones::SKEL_R_UPPER_ARM, 0.55 * env, 0.75 * swing, -0.25 * env),
-            (skel_bones::SKEL_R_FOREARM, 0.30 * env, 0.45 * swing, 0.0),
-            (skel_bones::SKEL_R_HAND, 0.25 * swing, 0.0, 0.15 * env),
-        ],
-    );
-}
-
-/// The partner's reaction at `elapsed_s` (about 1.25 s): a laughing nod on good terms, an annoyed
-/// head-shake and optional slap-back on bad terms.
-fn pose_partner_reaction(ped: &Ped<'_>, elapsed_s: f32, good_terms: bool, slap_back: bool) {
-    let mut rots: Vec<(u32, f32, f32, f32)> = Vec::with_capacity(4);
-    if good_terms {
-        let t = ((elapsed_s - 0.18) / 1.02).clamp(0.0, 1.0);
-        let env = smooth_pulse(t);
-        if env > 0.01 {
-            let nod = smooth_pulse(frac01(t * 2.0)) * 0.26 * env;
-            rots.push((skel_bones::SKEL_SPINE3, -0.06 * env, 0.0, 0.05 * env));
-            rots.push((skel_bones::SKEL_HEAD, nod, 0.10 * env, 0.14 * env));
-        }
-    } else {
-        let t = ((elapsed_s - 0.18) / 1.12).clamp(0.0, 1.0);
-        let env = smooth_pulse(t);
-        if env > 0.01 {
-            let phase = frac01(t * 3.0);
-            let dir = if phase < 0.5 { smooth_pulse(phase * 2.0) } else { -smooth_pulse((phase - 0.5) * 2.0) };
-            rots.push((skel_bones::SKEL_HEAD, -0.08 * env, 0.34 * dir * env, 0.0));
-        }
-        if slap_back && (0.45..=0.95).contains(&elapsed_s) {
-            let senv = smooth_pulse((elapsed_s - 0.45) / 0.50);
-            if senv > 0.01 {
-                rots.push((skel_bones::SKEL_R_UPPER_ARM, 0.50 * senv, 0.70 * senv, -0.20 * senv));
-                rots.push((skel_bones::SKEL_R_FOREARM, 0.28 * senv, 0.42 * senv, 0.0));
-            }
-        }
-    }
-    if !rots.is_empty() {
-        pose(ped, &rots);
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    /// Turning to each other while the clips load.
+    Loading,
+    /// The player's swing is playing (since `swing_ms`).
+    Swing,
+    /// The partner reacted.
+    Reacted,
+    /// The follow-up played; waiting for the end.
+    FollowedUp,
 }
 
 struct ActiveSequence {
     started_ms: u64,
-    duration_ms: u64,
+    swing_ms: u64,
+    stage: Stage,
     partner: Option<ScriptHandle>,
+    player_role: Option<Role>,
+    partner_role: Role,
     good_terms: bool,
     slap_back: bool,
-    slap_back_sfx_played: bool,
-    facial: FacialController,
+}
+
+impl ActiveSequence {
+    /// One step at `now`; `false` when the sequence is over.
+    fn step(&mut self, g: &Game<'_>, now: u64) -> bool {
+        let Some(me) = g.player().ok().and_then(|me| me.entity().as_ped()) else { return false };
+        let Some(partner) = self.partner.and_then(|h| g.ped_from_handle(h)).filter(partner::is_alive) else {
+            return false;
+        };
+        match self.stage {
+            Stage::Loading => {
+                let loaded = anim::DICTS.iter().all(|d| anim::ensure_loaded(g, d));
+                let waited = now.saturating_sub(self.started_ms);
+                if !loaded {
+                    if waited >= LOAD_TIMEOUT_MS {
+                        viper::log!("partner-slap: animations didn't load in time");
+                        return false;
+                    }
+                    return true;
+                }
+                if waited < TURN_MS {
+                    return true;
+                }
+                let swing = swing_for(self.player_role);
+                if !anim::play(g, &me, swing) {
+                    viper::log!("partner-slap: the swing didn't start");
+                    return false;
+                }
+                viper::log!("partner-slap: swing {}", swing.clip);
+                self.swing_ms = now;
+                self.stage = Stage::Swing;
+            }
+            Stage::Swing if now.saturating_sub(self.swing_ms) >= CONTACT_MS => {
+                if let Some(face) = face_for(self.partner_role, self.good_terms) {
+                    anim::play_facial(g, &partner, face);
+                }
+                let body = match (self.good_terms, self.slap_back) {
+                    (true, _) => anim::FLINCH,
+                    // The partner slaps back; the player flinches at the follow-up.
+                    (false, true) => swing_for(Some(self.partner_role)),
+                    (false, false) => anim::HEADSHAKE,
+                };
+                let ok = anim::play(g, &partner, body);
+                viper::log!("partner-slap: reaction {} ({})", body.clip, if ok { "playing" } else { "not played" });
+                self.stage = Stage::Reacted;
+            }
+            Stage::Reacted if now.saturating_sub(self.swing_ms) >= FOLLOW_UP_MS => {
+                match (self.good_terms, self.slap_back) {
+                    (true, _) => {
+                        anim::play(g, &partner, anim::NOD);
+                    }
+                    (false, true) => {
+                        anim::play(g, &me, anim::FLINCH);
+                        let _ = audio::play_frontend(g, MENU_SOUNDS, SOUND_NO);
+                    }
+                    (false, false) => {}
+                }
+                self.stage = Stage::FollowedUp;
+            }
+            Stage::FollowedUp if now.saturating_sub(self.swing_ms) >= END_MS => return false,
+            _ => {}
+        }
+        true
+    }
 }
 
 // --- State ------------------------------------------------------------------------------------------
@@ -465,13 +475,10 @@ pub fn trigger(g: &Game<'_>, state: &Rc<RefCell<State>>) -> Result<()> {
     }
     let _ = partner.ped.face(&me.entity(), Some(1400));
 
-    let mut facial = FacialController::new();
-    facial.enabled = true;
-    facial.set_preset(match (outcome.is_good(), partner.role) {
-        (true, Role::Jason) => FacialPreset::Smirk,
-        (true, _) => FacialPreset::Happy,
-        (false, _) => FacialPreset::Angry,
-    });
+    // Start loading the clips now; the sequence waits for them.
+    for d in anim::DICTS {
+        anim::ensure_loaded(g, d);
+    }
 
     let _ = audio::play_frontend(g, MENU_SOUNDS, if outcome.is_good() { SOUND_OK } else { SOUND_NO });
     let toast = format_slap_toast(partner.role, outcome, slap_back, flavor_idx);
@@ -480,12 +487,13 @@ pub fn trigger(g: &Game<'_>, state: &Rc<RefCell<State>>) -> Result<()> {
 
     state.borrow_mut().slap.active_seq = Some(ActiveSequence {
         started_ms: now,
-        duration_ms: if outcome.is_good() { 1_250 } else { 1_350 },
+        swing_ms: 0,
+        stage: Stage::Loading,
         partner: partner.ped.handle().ok(),
+        player_role: partner.player_role,
+        partner_role: partner.role,
         good_terms: outcome.is_good(),
         slap_back,
-        slap_back_sfx_played: false,
-        facial,
     });
     ensure_anim_loop(g, state);
     Ok(())
@@ -500,40 +508,16 @@ fn ensure_anim_loop(g: &Game<'_>, state: &Rc<RefCell<State>>) {
         let now = g.now_ms();
         let mut st = st_cl.borrow_mut();
         let slap = &mut st.slap;
-        let Some(seq) = slap.active_seq.as_mut() else {
-            slap.anim_task = None;
-            return Ok(Flow::Stop);
+        let running = match slap.active_seq.as_mut() {
+            Some(seq) => !g.cutscene_active() && seq.step(g, now),
+            None => false,
         };
-        let elapsed_ms = now.saturating_sub(seq.started_ms);
-        if elapsed_ms >= seq.duration_ms || g.cutscene_active() {
-            slap.active_seq = None;
-            slap.anim_task = None;
-            return Ok(Flow::Stop);
+        if running {
+            return Ok(Flow::Continue);
         }
-        let elapsed_s = elapsed_ms as f32 * 0.001;
-
-        // The player's swing over the first 0.48 s.
-        if elapsed_s <= 0.48 {
-            if let Some(p_ped) = g.player().ok().and_then(|me| me.entity().as_ped()) {
-                pose_slap_swing(&p_ped, elapsed_s / 0.48);
-            }
-        }
-
-        // The partner's body and face.
-        if let Some(partner) = seq.partner.and_then(|h| g.ped_from_handle(h)).filter(|p| p.is_alive()) {
-            pose_partner_reaction(&partner, elapsed_s, seq.good_terms, seq.slap_back);
-            seq.facial.pose.intensity = smooth_pulse(elapsed_s / (seq.duration_ms as f32 * 0.001));
-            let _ = seq.facial.apply_to_ped(&partner, elapsed_s);
-            // Second cue when the partner slaps back (about 0.68 s).
-            if !seq.good_terms && seq.slap_back && !seq.slap_back_sfx_played && elapsed_ms >= 680 {
-                seq.slap_back_sfx_played = true;
-                let _ = audio::play_frontend(g, MENU_SOUNDS, SOUND_NO);
-                if let Ok(me) = g.player() {
-                    let _ = partner.face(&me.entity(), Some(800));
-                }
-            }
-        }
-        Ok(Flow::Continue)
+        slap.active_seq = None;
+        slap.anim_task = None;
+        Ok(Flow::Stop)
     });
     state.borrow_mut().slap.anim_task = Some(id);
 }
@@ -654,6 +638,21 @@ mod tests {
         assert_eq!(format_slap_toast(Role::Jason, good, true, 0), "Jason smirked! Relationship: 73/100 (+3)");
         let bad = SlapOutcome::BadTerms { delta: -5, new_level: 42 };
         assert_eq!(format_slap_toast(Role::Lucia, bad, false, 0), "Lucia wasn't having it! Relationship: 42/100 (-5)");
+    }
+
+    #[test]
+    fn clips_follow_who_is_who() {
+        assert_eq!(swing_for(Some(Role::Jason)), anim::SWING_MALE);
+        assert_eq!(swing_for(Some(Role::Lucia)), anim::SWING_FEMALE);
+        assert_eq!(swing_for(None), anim::SWING_MALE);
+        assert_eq!(face_for(Role::Lucia, true), Some(anim::FACE_LUCIA_FLIRTY));
+        assert_eq!(face_for(Role::Jason, true), Some(anim::FACE_JASON_FLIRTY));
+        assert_eq!(face_for(Role::Jason, false), None);
+        assert_eq!(face_for(Role::Partner, true), None);
+        // Every clip's dictionary is one the sequence waits for.
+        for c in [anim::SWING_MALE, anim::SWING_FEMALE, anim::FLINCH, anim::NOD, anim::HEADSHAKE, anim::FACE_LUCIA_FLIRTY, anim::FACE_JASON_FLIRTY] {
+            assert!(anim::DICTS.contains(&c.dict), "{}", c.dict);
+        }
     }
 
     #[test]

@@ -2,6 +2,6 @@
 id = "partner-loot"
 dll = "viper_partner_loot.dll"
 name = "Partner Interactions"
-description = "Everything you do with your partner (Lucia, Jason or a companion) in one menu. Loot Command (7): send them to gather nearby cash, pickups, smashed jewelry cases and interior loot, with Auto-Loot when robbing, a search radius and instant Regroup/Stop. Slap & Relationship (8): a playful slap or pat with relationship-aware reactions (happy, smirk or angry expressions, optional slap-back), mutual mode, and a relationship level page. Each part has its own on/off switch."
+description = "Everything you do with your partner (Lucia, Jason or a companion) in one menu. Loot Command (7): send them to gather nearby cash, pickups, smashed jewelry cases and interior loot, with Auto-Loot when robbing, a search radius and instant Regroup/Stop. Slap & Relationship (8): a playful slap with the game's own animations and relationship-aware reactions (a flinch, a smile and a nod on good terms; a headshake or a slap-back on bad terms), mutual mode, and a relationship level page. Each part has its own on/off switch."
 license = "GPL-3.0-or-later"
 abi = 2

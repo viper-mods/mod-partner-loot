@@ -5,8 +5,9 @@
 //!    which also works when either character wears another model (Appearance Menu, Character Swap).
 //! 2. The nearest ped wearing the other protagonist's model (either one if the player wears
 //!    neither).
-//! 3. Optionally, a friendly non-ambient follower: one running a follow task first, else the first
-//!    non-ambient ped found.
+//! 3. Optionally, a friendly follower: a non-ambient ped running a follow task. Any other
+//!    non-ambient ped (a mission ped, another player's character in multiplayer, an animal) is
+//!    never taken: the loot command would give it tasks it can't or shouldn't run.
 
 use viper::commands::Args;
 use viper::{Game, Model, Ped, TaskKind};
@@ -150,32 +151,26 @@ pub fn find<'g>(g: &'g Game<'g>, s: Search) -> Option<Partner<'g>> {
         return best;
     }
 
-    // 3. A friendly non-ambient follower: one actively following first.
-    let mut fallback: Option<Partner<'g>> = None;
+    // 3. A friendly non-ambient follower that is actively following, nearest first.
+    let mut best: Option<Partner<'g>> = None;
     for ped in &nearby {
         if ped.entity().address() == my_addr || !is_alive(ped) || ped.is_ambient().unwrap_or(true) {
             continue;
         }
-        let Ok(pos) = ped.position() else { continue };
-        let p = Partner {
-            ped: *ped,
-            role: Role::Partner,
-            player_role,
-            follower: true,
-            distance: my_pos.distance(pos),
-        };
         let following = ped
             .task_of(TaskKind::FOLLOW)
             .map(|t| t.status(g).is_active())
             .unwrap_or(false);
-        if following {
-            return Some(p);
+        if !following {
+            continue;
         }
-        if fallback.is_none() {
-            fallback = Some(p);
+        let Ok(pos) = ped.position() else { continue };
+        let distance = my_pos.distance(pos);
+        if best.as_ref().is_none_or(|b| distance < b.distance) {
+            best = Some(Partner { ped: *ped, role: Role::Partner, player_role, follower: true, distance });
         }
     }
-    fallback
+    best
 }
 
 #[cfg(test)]

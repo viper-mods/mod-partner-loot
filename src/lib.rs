@@ -15,6 +15,7 @@
 
 extern crate alloc;
 
+mod anim;
 mod hotkeys;
 mod loot;
 mod migrate;

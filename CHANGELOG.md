@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.2.3
+
+- **Fix: the loot command no longer crashes the game (error 0x80000003) inside stores and
+  houses.** To check which props were in your interior, the scan gave every nearby object a
+  script handle. The game has a fixed number of those and never frees them, so in a room full of
+  props it ran out and stopped on its own check. The scan now reads objects without handles and
+  counts props on your floor within 15 m when you are indoors.
+- The loot command only sends Jason, Lucia or a companion who is following you. Before, with no
+  partner around it could pick any non-ambient ped: a mission character, another player's
+  character in multiplayer or an animal. It also won't start while your partner is in a vehicle,
+  during a cutscene or while you are down, and says why.
+- **Fix: the slap now shows.** It used to pose the bones by hand, and the game's animation
+  overwrote them every frame, so only the message appeared. Now it plays the game's own clips:
+  you swing (a light open-hand slap), your partner flinches with a smile and nods on good terms,
+  and on bad terms shakes their head or slaps back while you flinch. Key: 8 (Alt+G before 0.2.1).
+
 ## v0.2.2
 
 - **Fix: no more crash when the menu opens.** The previous release was built on a VIper menu change (text that shrinks to fit) that made the game crash with a "device removed" error whenever this mod's menu opened. The menu is back to the VIper 0.2.24 one; your keys and settings are kept (VIper 8711262f).
